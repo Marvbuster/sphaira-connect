@@ -1,7 +1,7 @@
 ---
 title: "Queue and File Scanning — InstallItem, ItemScanner, ByteFormat"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-10
 category: architecture
 tags: [queue, file-scanning, filemanager, sorting, formatting, core]
 status: current
@@ -35,6 +35,7 @@ nonisolated struct InstallItem: Identifiable, Equatable, Sendable {
         case queued
         case transferring
         case done
+        case skipped(String)    // the Switch closed the file after a few bytes
         case failed(String)
     }
 
@@ -43,8 +44,13 @@ nonisolated struct InstallItem: Identifiable, Equatable, Sendable {
     let displayName: String     // File name including extension — goes to the Switch as-is
     let byteCount: Int64
     var state: State
+    var integrity: Integrity = .unchecked
 }
 ```
+
+`integrity` holds the result of the background dump check that starts as soon as an item is added
+(`unchecked`, `checking(Double)`, `verified(Verdict)`). A corrupt item is withheld from the
+transfer, see [[architecture/dump-integrity-check]].
 
 Four details worth knowing:
 
@@ -149,7 +155,9 @@ re-sorting would make entries jump out from under the cursor.
 
 `remove(_:)` and `clearAll()` are guarded by `guard !isBusy`: while a transfer is running the list
 must not change, because the session works with a copy and indices (`packet.arg3`,
-`onItemState(index:)`) would otherwise point nowhere. `add` is deliberately *not* locked — new
+`onItemState(index:)`) would otherwise point nowhere. Since corrupt dumps are left out of the
+session, those indices refer to the session's reduced list and are mapped back to the queue in the
+model. `add` is deliberately *not* locked — new
 files then land in the list but do not belong to the running session.
 
 ## `ByteFormat` — formatting without a crash and without a formatter

@@ -1,7 +1,7 @@
 ---
 title: "System Overview — Modules, Contract and Data Flow"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-10
 category: architecture
 tags: [architecture, modules, contract, data-flow, swiftui, macos, usb]
 status: current
@@ -84,8 +84,9 @@ On top of that, two rules that are easy to violate while extending the project:
 - **The project file is not touched.** The sources hang off a
   `PBXFileSystemSynchronizedRootGroup`; a new file in the right folder is compiled automatically.
   Adding entries to `project.pbxproj` by hand only creates conflicts.
-- **No file over 400 lines.** The largest files right now are `InstallerModel.swift` (273) and
-  `USBTransport.swift` (270).
+- **No file over 400 lines.** That is the rule in `CONTRACT.md`; right now
+  `ContainerIntegrity.swift` breaks it with 421 lines. Next in size are `RCMInjectorModel.swift`
+  (379), `RootView.swift` (375) and `InstallerModel.swift` (364).
 
 ## Data flow — from the drop zone to the Switch
 

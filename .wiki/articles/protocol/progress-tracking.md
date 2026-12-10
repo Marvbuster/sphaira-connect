@@ -1,7 +1,7 @@
 ---
 title: "Progress Calculation — Cumulative Counting Instead of a High-Water Mark"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-10
 category: protocol
 tags: [progress, progresstracker, xci, throughput, throttling, tests]
 status: current
@@ -194,7 +194,7 @@ scan ([[architecture/queue-and-file-scanning]]). At the end of a file there is a
 `emitProgress(force: true)` that bypasses the throttling — otherwise a file's last message could be
 swallowed and the bar would stop just short of 100 %.
 
-`sentOverride` exists because `clampedSent` alone isn't enough once `completionTolerance` is in the
+`sentOverride` exists because `clampedSent` alone isn't enough once the completion tolerance (`TransferCompletion`) is in the
 picture ([[operations/troubleshooting]], case 10): a file that succeeded within the tolerance still
 has `sentBytes` a few bytes short of `size`, and that final (`force: true`) snapshot is never
 superseded by a later update if it happens to be the *last* file in a batch. Passing `Int64(size)`

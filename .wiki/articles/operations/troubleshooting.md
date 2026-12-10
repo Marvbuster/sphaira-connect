@@ -1,7 +1,7 @@
 ---
 title: "Troubleshooting — Field Findings and Their Fixes"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-10
 category: operations
 tags: [troubleshooting, field-findings, libusb, progress, nswindow, cancellation]
 status: current
@@ -171,6 +171,9 @@ case .device(let info):
     appendLog("Verbunden: \(info.product) (Seriennummer \(info.serial))")
 ```
 
+The serial part has since moved behind `DeviceSerial.display` (case 11); the rule about `product`
+is unchanged.
+
 `DeviceInfo.manufacturer` is still determined, just not displayed.
 
 ---
@@ -258,7 +261,8 @@ comparison still fails.
 
 **Fix.** A small, explicitly named tolerance absorbs exactly that trailing padding without masking
 a genuine skip (which the field case that motivated this looked like — a title short by roughly a
-gigabyte, several orders of magnitude larger):
+gigabyte, several orders of magnitude larger). This was the first version of the fix; the
+tolerance was later widened, see the second field case below:
 
 ```swift
 /// NSP/XCI containers pad their last entry to an alignment boundary that
@@ -292,6 +296,51 @@ emitProgress(force: true, sentOverride: succeeded ? Int64(size) : nil)
 guard succeeded else { /* ... skipped ... */ }
 ```
 
+**Second field case: 4096 bytes were not enough.** A 994 MB update NSP (BotW v786432) installed
+fine and was still reported as skipped, with a shortfall of roughly 100 KB. NSPs from dumpers carry
+metadata entries Sphaira does not need and never reads (`*.cnmt.xml`, `*.nacp.xml`,
+`*.legalinfo.xml`, `*.programinfo.xml`, sometimes `*.cert`), together some hundred kilobytes. The
+constant `completionTolerance` is gone; the decision now lives in `Core/TransferCompletion.swift`:
+
+```swift
+nonisolated enum TransferCompletion {
+    static let shortfallTolerance: Int64 = 4 * 1024 * 1024
+    static let minimumFraction = 0.5
+
+    static func isComplete(sentBytes: Int64, totalBytes: Int64) -> Bool {
+        guard totalBytes > 0 else { return true }
+        guard sentBytes < totalBytes else { return true }
+        let shortfall = totalBytes - sentBytes
+        guard shortfall <= shortfallTolerance else { return false }
+        return Double(sentBytes) / Double(totalBytes) >= minimumFraction
+    }
+}
+```
+
+The absolute bound covers padding and unread metadata. The relative floor keeps a small file that
+was skipped right after its header from being waved through just because its shortfall is small in
+absolute terms. The rule of thumb above therefore reads today: up to 4 MiB short is fine if at
+least half the file was requested, everything else is a skip.
+
+---
+
+## 11. "Seriennummer SerialNumber" and a session that never starts
+
+**Symptom.** The device line reads "Seriennummer SerialNumber", like a broken format string, and
+the session never gets going.
+
+**Cause.** The homebrew USB stack on the Switch (libnx `usbComms`) defaults its serial string
+descriptor to the literal `SerialNumber`. Sphaira overrides it with the console's real serial; apps
+that keep the default (Awoo, Tinfoil, …) present the placeholder. Such an app owns the USB interface
+but never sends an SPH0 packet.
+
+**Fix.** `Core/DeviceSerial.swift` normalises the descriptor: `display` returns `nil` for a missing,
+empty or placeholder value, and the model then shows only the product. `isPlaceholder` additionally
+triggers a log line saying that the console reports the libnx default and probably runs another app
+instead of Sphaira. `USBTransport` now falls back to an empty string instead of "unbekannt" when the
+descriptor cannot be read. The waiting hint in `RootView` and the log also state that only Sphaira
+from 1.0.0 on speaks this protocol.
+
 ---
 
 ## Quick diagnosis
@@ -307,3 +356,4 @@ guard succeeded else { /* ... skipped ... */ }
 | Cancellation reacts sluggishly | Case 8 — flag cadence, not a bug |
 | Bar runs ahead of reality | Case 9 — failed file counted |
 | A visibly successful install reported as "skipped" | Case 10 — completion tolerance |
+| Serial shown as `SerialNumber`, session never starts | Case 11 — another app holds the USB interface |

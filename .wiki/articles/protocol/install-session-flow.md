@@ -1,7 +1,7 @@
 ---
 title: "Install Session Flow — The State Machine"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-10
 category: protocol
 tags: [protocol, state-machine, installsession, transfer, error-handling]
 status: current
@@ -102,6 +102,10 @@ Two consequences you have to be aware of:
 - **The order of the list *is* the index.** What the Switch later sends as `packet.arg3` of an
   `open` is the position in exactly this list. This is why `items` must not change during the
   session; `InstallerModel` locks `remove`/`clearAll` via `isBusy`.
+- **The session list is not necessarily the queue.** `InstallerModel.start()` leaves out items
+  whose dump check came back corrupt and hands the session only the rest. The index the session
+  reports is a position in that reduced list; the model maps it back to the queue via `indexMap`
+  ([[architecture/dump-integrity-check]]).
 
 The first packet read is deliberately discarded. It is the Switch's kick-off ("I am ready");
 `decode` still checks magic and CRC, so a wrong peer is exposed immediately
@@ -185,9 +189,10 @@ Four points that are not obvious:
    CRC32C of the block in `arg4`. The Switch then knows how many bytes are about to arrive and can
    verify them. A `read` that returns `nil` is answered as an empty block — `arg3 = 0`,
    `arg4 = CRC32C([]) = 0` — instead of running into an error.
-5. **The completion check allows a small shortfall.** `tracker.sentBytes` must reach `size -
-   completionTolerance` (4096 bytes), not exactly `size` — NSP/XCI container padding at the end of
-   the last entry is never explicitly requested. Details and the field case that caused this in
+5. **The completion check allows a small shortfall.** The rule lives in
+   `TransferCompletion.isComplete`: `tracker.sentBytes` may fall short of `size` by up to 4 MiB,
+   as long as at least half of the file was requested. Container padding at the end of the last
+   entry and the metadata entries Sphaira never reads are not explicitly requested. Details and the field case that caused this in
    [[operations/troubleshooting]], case 10.
 
 ## 5. When a file fails

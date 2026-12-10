@@ -1,7 +1,7 @@
 ---
 title: "Testing Strategy — SwiftPM Package with a Symlink to Core"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-10
 category: operations
 tags: [tests, swift-testing, swiftpm, symlink, ci]
 status: current
@@ -101,6 +101,16 @@ Swift Testing instead of XCTest: `import Testing`, `@Suite("…")`, `@Test("…"
 | `ByteFormat` | Boundary values and German formatting |
 | `ProgressTracker` | Progress calculation including the regression case |
 | `InstallError` | Completeness and content of the plain-text messages |
+
+Seven more test files have joined these six since. `RCMPayloadTests`, `RCMTriggerOutcomeTests`,
+`HekateReleaseTests` and `FuseeReleaseTests` are described in [[protocol/rcm-payload-injection]].
+The three newest cover the Core additions around the dump check:
+
+| Suite file | Focus |
+|---|---|
+| `ContainerIntegrityTests.swift` | Synthetic NSP and XCI images: healthy, zeroed NCA head, truncated directory, hash damage in `secure` vs. `update`, prepended key area, zero runs in the deep pass, progress and cancellation, XCZ and unknown formats as not verifiable |
+| `TransferCompletionTests.swift` | The completion rule: padding, ~100 KB of unread metadata in a 994 MB update NSP, the exact 4 MiB boundary, genuine skips in large and small files |
+| `DeviceSerialTests.swift` | The libnx placeholder in any case and with whitespace, missing or empty descriptor, a real serial passing through trimmed |
 
 ### CRC32C
 

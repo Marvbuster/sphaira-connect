@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "repos": {
+    "root": {
+      "commit": "abd9fc0341bbbc16a0dbce382065d484af58c4f8",
+      "stamped": "2026-12-10",
+      "branch": "main"
+    }
+  }
+}

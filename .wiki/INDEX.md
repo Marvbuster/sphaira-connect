@@ -1,15 +1,16 @@
 # Sphaira Connect — Wiki Index
 
 > Auto-maintained. Regenerate with `/wiki-index` (or `wiki ls sphaira-connect`).
-> **Last updated:** 2026-07-26 | **Articles:** 13 (planned) | **Archived:** 0 | **App:** v1.2 (Build 1)
+> **Last updated:** 2026-12-10 | **Articles:** 14 (planned) | **Archived:** 0 | **App:** v1.2 (Build 1)
 
 ---
 
-## Architecture (3)
+## Architecture (4)
 
 - [System Overview — Modules, Contract and Data Flow](articles/architecture/system-overview.md) — Four-layer split (Core/USB/Shared/Features), CONTRACT.md as the binding contract, the path data takes from the drop zone to the Switch
 - [Concurrency and Cancellation — MainActor Default, Event Channel, CancelFlag](articles/architecture/concurrency-and-cancellation.md) — `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, session start via `Task.detached`, one ordered `AsyncStream` (`SessionEvent`), NSLock-guarded CancelFlag
 - [Queue and File Scanning — InstallItem, ItemScanner, ByteFormat](articles/architecture/queue-and-file-scanning.md) — Folder recursion, extension filter (nsp/xci/nsz/xcz), duplicate detection, stable sorting, crash-proof formatting
+- [Dump Integrity Check — ContainerIntegrity, Withheld Items and the Index Map](articles/architecture/dump-integrity-check.md) — Keyless PFS0/HFS0 check (SHA-256, NCA heads, zero-run scan), background checks per batch, corrupt dumps withheld from the session, `indexMap` back to the queue
 
 ## Protocol (4)
 
@@ -37,8 +38,8 @@
 
 ## Stats
 
-- **Total:** 13 articles (0 archived)
-- **By category:** Architecture(3), Protocol(4), USB(1), UI(2), Operations(3)
+- **Total:** 14 articles (0 archived)
+- **By category:** Architecture(4), Protocol(4), USB(1), UI(2), Operations(3)
 - **Language:** English
 - **Conventions:** kebab-case file names, mandatory frontmatter, Mermaid preferred
 - **Contract:** `CONTRACT.md` — binding for all signatures and the session flow
