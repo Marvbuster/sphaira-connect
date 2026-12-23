@@ -18,20 +18,20 @@ versions:
   macos_min: "26.5"
   swift_language_mode: "5"
 size:
-  files: 46
-  prod_files: 36
-  test_files: 10
-  loc: 4434
-  prod_loc: 3648
-  test_loc: 786
+  files: 52
+  prod_files: 39
+  test_files: 13
+  loc: 5499
+  prod_loc: 4380
+  test_loc: 1119
   languages:
-    swift: 4434
+    swift: 5499
 deployment:
   platform: macos
-  notes: "Xcode build, statically linked libusb, sandbox off, Hardened Runtime on"
+  notes: "Xcode build, statically linked libusb, sandbox off, Hardened Runtime on, ad-hoc signed"
 quick_links:
   contract: "CONTRACT.md"
-last_active: 2026-07-26
+last_active: 2026-11-09
 ---
 # In a nutshell
 
@@ -42,7 +42,8 @@ wrapped in a user interface with a drop zone, a queue, progress reporting and a 
 v1.1 it also has a second, independent mode: manual RCM payload injection (Fusée Gelée) for
 unpatched Switch consoles, with optional official Hekate/Fusée downloads from GitHub. Since v1.2 a
 large remaining-time countdown appears at the top of the window while either mode is actively
-running.
+running. Files in the queue are also checked for dump damage in the background, and a dump that is
+proven corrupt is not sent at all.
 
 ## Structure
 
@@ -50,10 +51,10 @@ Four layers, pinned down in `CONTRACT.md` (a binding interface contract — no s
 without amending the contract):
 
 - `Sphaira Connect/Core/` — pure logic with no SwiftUI or USB dependency: CRC32C, packet format,
-  error types, queue model, size formatting, progress bookkeeping
-- `Sphaira Connect/USB/` — libusb binding and the install-session state machine
+  error types, queue model, dump check, size formatting, progress bookkeeping, RCM image
+- `Sphaira Connect/USB/` — libusb binding, the install-session state machine and the RCM transport
 - `Sphaira Connect/Shared/` — design system (Liquid Glass, tokens, window style)
-- `Sphaira Connect/Features/` (+ `Views/`) — view model and SwiftUI views
+- `Sphaira Connect/Features/` (+ `Views/`) — view models, release downloaders and SwiftUI views
 
 ## What you need to know first
 
@@ -75,7 +76,7 @@ without amending the contract):
 
 ## What is documented
 
-- **architecture** (3 articles) — module boundaries, concurrency and cancellation, queue and file scanning
+- **architecture** (4 articles) — module boundaries, concurrency and cancellation, queue and file scanning, dump integrity check
 - **protocol** (4 articles) — SPH0 wire format, session state machine, progress calculation, RCM payload injection
 - **usb** (1 article) — libusb transport, device discovery, timeouts and pitfalls
 - **ui** (2 articles) — design system (Liquid Glass) plus window and views

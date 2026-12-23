@@ -1,13 +1,14 @@
 ---
 title: "System Overview — Modules, Contract and Data Flow"
 created: 2026-07-26
-updated: 2026-12-10
+updated: 2026-12-23
 category: architecture
 tags: [architecture, modules, contract, data-flow, swiftui, macos, usb]
 status: current
 related:
   - architecture/concurrency-and-cancellation
   - architecture/queue-and-file-scanning
+  - architecture/dump-integrity-check
   - protocol/sph0-wire-protocol
   - protocol/install-session-flow
   - protocol/progress-tracking
@@ -32,7 +33,8 @@ Sphaira Connect is a native macOS app that transfers NSP/XCI/NSZ/XCZ files over 
 homebrew app **Sphaira** on a Nintendo Switch — the replacement for the Python script
 `usb_install.py`. The code splits into **four layers with a strictly one-way dependency
 direction**: `Core/` knows nobody, `USB/` knows `Core/`, `Shared/` knows only SwiftUI, and
-`Features/` knows everything and is the only layer on the MainActor. This split is pinned down in
+`Features/` knows everything. `Shared/` and `Features/` live on the MainActor, the two layers below
+do not. This split is pinned down in
 `CONTRACT.md` — not as a recommendation but as a signature contract that every module was built
 against individually.
 
@@ -40,8 +42,8 @@ against individually.
 
 | Folder | May depend on | Isolation | Contents |
 |---|---|---|---|
-| `Sphaira Connect/Core/` | nothing but `Foundation` | `nonisolated` (exception: `ProgressTracker`, see [[architecture/concurrency-and-cancellation]]) | `CRC32C`, `Packet`, `InstallError`, `InstallItem`/`ItemScanner`, `ByteFormat`, `ProgressTracker`, `RCMPayload`/`RCMTriggerOutcome`, `HekateRelease`/`FuseeRelease` |
-| `Sphaira Connect/USB/` | `Core/`, libusb (C) | `@unchecked Sendable`, `nonisolated` | `USBTransport` (the raw bus), `InstallSession` (state machine), `LibUSBProbe`, `RCMTransport` (Fusée Gelée trigger) |
+| `Sphaira Connect/Core/` | nothing but `Foundation` and `CryptoKit` | `nonisolated` (exceptions: `HekateRelease` and `FuseeRelease`, see [[architecture/concurrency-and-cancellation]]) | `CRC32C`, `Packet`, `InstallError`, `InstallItem`/`ItemScanner`, `ContainerIntegrity`, `ByteFormat`, `ProgressTracker`, `TransferCompletion`, `DeviceSerial`, `RCMPayload`/`RCMTriggerOutcome`, `HekateRelease`/`FuseeRelease` |
+| `Sphaira Connect/USB/` | `Core/`, libusb (C) | `@unchecked Sendable`, `nonisolated` | `USBTransport` (the raw bus), `InstallSession` (state machine), `LibUSBProbe` (not annotated, unused), `RCMTransport` (Fusée Gelée trigger) |
 | `Sphaira Connect/Shared/` | SwiftUI/AppKit | MainActor (default) | Design system: `DesignTokens`, `GlassEffectTheme`, `GlassButton`, `GlassInteractive`, `WindowStyleConfigurator`; `AppLogLine`, the log-line type shared by both view models |
 | `Sphaira Connect/Features/` | everything below | MainActor | `InstallerModel`/`RCMInjectorModel` (`@Observable`), `HekateDownloader`/`FuseeDownloader`, and `Views/` |
 
@@ -115,18 +117,22 @@ The chain in plain words:
 2. `ItemScanner.scan` resolves folders recursively, filters for the four installable extensions,
    removes duplicates and sorts stably in alphabetical order —
    see [[architecture/queue-and-file-scanning]].
-3. `InstallerModel.start()` freezes the queue into an `InstallSession` and starts it via
-   `Task.detached`. The view model is **not** handed to the session.
+   Every added file is then checked for dump damage in the background
+   ([[architecture/dump-integrity-check]]).
+3. `InstallerModel.start()` freezes the queue, minus proven corrupt dumps, into an `InstallSession`
+   and starts it via `Task.detached`. The view model is **not** handed to the session.
 4. The session speaks the SPH0 protocol ([[protocol/sph0-wire-protocol]]) through `USBTransport`
    ([[usb/libusb-transport]]) and follows the flow described in
    [[protocol/install-session-flow]].
 5. All feedback — log lines, device, progress, item states — travels back to the MainActor as
    `SessionEvent` values through **one** `AsyncStream`.
 6. `RootView` renders queue, progress and log from that; the phase tint of the window background
-   (`Colors.backgroundTint*`) follows `model.phase`.
+   (`Colors.backgroundTint*`) follows `model.phase`, or `rcmModel.phase` in RCM mode.
 
-`Sphaira_ConnectApp.swift` deliberately stays empty apart from `WindowGroup`,
-`.windowStyle(.hiddenTitleBar)` and `.windowResizability(.contentSize)`; `ContentView.swift` is a
+`Sphaira_ConnectApp.swift` stays lean: `WindowGroup`, `.windowStyle(.hiddenTitleBar)`,
+`.windowResizability(.contentSize)` and a custom "Über Sphaira Connect" menu command, whose About
+panel lists the third-party components and the CC BY attribution of the icon artwork.
+`ContentView.swift` is a
 three-line shell around `RootView`. The window's appearance (transparent title bar, animated
 resizing) is handled by `WindowStyleConfigurator` as an `NSViewRepresentable` — the structure of
 the views is covered in [[ui/window-and-views]], the design system in
@@ -134,25 +140,26 @@ the views is covered in [[ui/window-and-views]], the design system in
 
 ## What the contract does not say (deviations and additions)
 
-The contract reflects the state *before* the build; in three places the implementation
-deliberately went beyond it. All three are additive:
+The contract is the original build specification. Some later changes were carried over into it,
+`ProgressTracker` for example, which replaced the high-water mark first prescribed there
+([[protocol/progress-tracking]]). In these places the implementation goes beyond the text:
 
-- **`Core/ProgressTracker.swift` does not appear in the contract.** The contract prescribed a
-  high-water mark, `max(so far, offset + bytes read)`. That failed in the field because for XCI
-  files the Switch reads near the end of the file early on — the bar jumped straight to 100 %.
-  Replaced by cumulative counting, see [[protocol/progress-tracking]].
 - **The error path for a single file does not abort the session.** `transferFile` returns `Bool`
   instead of throwing, so that the Switch's final quit command still gets a regular answer
   ([[protocol/install-session-flow]]).
-- **The return channel is an `AsyncStream`,** not a `Task { @MainActor in … }` per callback.
+- **The return channel is an `AsyncStream`,** not a `Task { @MainActor in … }` per callback as the
+  contract still says.
   The rationale is in [[architecture/concurrency-and-cancellation]].
 - **RCM payload injection is not in the contract at all.** It was added wholesale in v1.1 as a
   second mode alongside the installer, following the same layering rules but touching a
   completely different USB device and protocol. Full details in
   [[protocol/rcm-payload-injection]].
+- **Newer Core additions are missing too:** `ContainerIntegrity` with `InstallItem.integrity`,
+  `TransferCompletion`, `DeviceSerial` and the sample counters `tickCount`/`sampleCount`. The log
+  line type is no longer `InstallerModel.LogLine` but the shared `AppLogLine`.
 
 One piece of legacy is also visible: `USB/LibUSBProbe.swift` claims in its header comment that it
-is "used by the status display". In reality no other source file references the type — device
+is "used by the status indicator". In reality no other source file references the type — device
 monitoring calls `USBTransport.isSwitchAttached()`, which contains the same logic a second time.
 `LibUSBProbe` is therefore pure smoke-test code (it can additionally report the libusb version)
 and not part of the data flow.

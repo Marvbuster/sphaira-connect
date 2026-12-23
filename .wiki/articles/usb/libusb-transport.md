@@ -1,7 +1,7 @@
 ---
 title: "libusb Binding — Transport, Device Discovery and Pitfalls"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: usb
 tags: [libusb, usb, transport, endpoints, timeout, cancellation, nonisolated]
 status: current
@@ -21,7 +21,7 @@ code_refs:
 
 # libusb Binding
 
-`USBTransport` is the only place in the project where libusb's C functions are called. Everything above it (session flow, view model, user interface) sees nothing but `Packet`, `InstallError` and a `cancel` closure. The layer is small, yet it contains most of the pitfalls in the whole project: timeouts here are not errors but opportunities to cancel, partial bytes may already have been transferred even on a timeout, and the connection teardown must not happen synchronously, because libusb can block once the peer has dropped the link.
+`USBTransport` is the libusb binding of the Sphaira installer. libusb's C functions are called in only two other files, both in the same folder: `RCMTransport.swift` for the RCM mode and the small smoke test `LibUSBProbe.swift`. Everything above it (session flow, view model, user interface) sees nothing but `Packet`, `InstallError` and a `cancel` closure. The layer is small, yet it contains most of the pitfalls in the whole project: timeouts here are not errors but opportunities to cancel, partial bytes may already have been transferred even on a timeout, and the connection teardown must not happen synchronously, because libusb can block once the peer has dropped the link.
 
 ## Where it sits
 
@@ -35,7 +35,7 @@ USBTransport    (nonisolated, blocking)  ←  here
 libusb (statically linked, visible via the bridging header)
 ```
 
-`libusb_*` is globally visible without an `import` because `Sphaira Connect/USB/SphairaConnect-Bridging-Header.h` contains exactly one line:
+`libusb_*` is globally visible without an `import` because `Sphaira Connect/USB/SphairaConnect-Bridging-Header.h` contains exactly one effective line:
 
 ```c
 #import <libusb.h>
@@ -87,7 +87,7 @@ After that four things happen, in this order:
 3. `libusb_claim_interface(deviceHandle, 0)`. If that fails with `-3`, `InstallError.accessDenied` is thrown instead of a meaningless numeric error; any other code is passed on as `InstallError.usb(operation: "libusb_claim_interface", code:)`. In both cases `close()` is called beforehand.
 4. `libusb_get_device_descriptor` and three string descriptors for `DeviceInfo`.
 
-`stringDescriptor(index:fallback:)` reads via `libusb_get_string_descriptor_ascii` into a 256-byte buffer and falls back to a default if the index is `0`, the length is `<= 0` or the trimmed text is empty. The defaults are `"Nintendo"`, `"Nintendo Switch"` and `"unbekannt"` — which leads to a quirk in the connection message, see [[operations/troubleshooting]].
+`stringDescriptor(index:fallback:)` reads via `libusb_get_string_descriptor_ascii` into a 256-byte buffer and falls back to a default if the index is `0`, the length is `<= 0` or the trimmed text is empty. The defaults are `"Nintendo"`, `"Nintendo Switch"` and an empty string for the serial number. The first two lead to a quirk in the connection message. The serial is not shown as it comes in either: `DeviceSerial.display` turns an empty value or the libnx placeholder `SerialNumber` into `nil`. Both cases are in [[operations/troubleshooting]].
 
 ## Endpoints
 
@@ -133,7 +133,7 @@ let code = libusb_bulk_transfer(
     &transferred, Self.readTimeoutMS
 )
 if code == 0 || code == Self.errorTimeout {
-    // Even on a timeout, partial bytes may have arrived.
+    // Some bytes may have arrived even on a timeout.
     received += Int(transferred)
 } else if code == Self.errorAccess {
     throw InstallError.accessDenied
@@ -152,7 +152,7 @@ Two decisions are baked into this:
 
 The write path is symmetric but uses `writeTimeoutMS = 5_000`. The comment in the code justifies both numbers:
 
-> More generous than for reading — a block is in flight, but it must not be able to hang indefinitely, otherwise cancellation would have no effect.
+> More generous than for reads — a chunk is in flight, but it must not be able to hang forever, otherwise cancellation would have no effect.
 
 When reading you are waiting for a decision by the Switch (which can take a while); when writing, a block that has already been announced is in flight (which should be quick). An unlimited timeout would be the convenient route, but it makes the session uncancellable as soon as the console stalls in the middle of a block. Here too: `sent += Int(transferred)` also runs in the timeout branch.
 
@@ -170,7 +170,7 @@ nonisolated func sendFileInfo(size: UInt64, flags: UInt32, cancel: () -> Bool) t
 }
 ```
 
-`arg4` carries the lower 32 bits of the size, `arg3` carries the upper 16 bits of the size in its lower 16 bits and the transfer flags in its upper 16 bits. From that follows a practical upper limit of 48 bits for a file size — 256 TB, far beyond any XCI. The field usage of the packets is described in [[protocol/sph0-wire-protocol]].
+`arg4` carries the lower 32 bits of the size, `arg3` carries the upper 16 bits of the size in its lower 16 bits and the transfer flags in its upper 16 bits. From that follows a practical upper limit of 48 bits for a file size — 256 TiB, far beyond any XCI. The field usage of the packets is described in [[protocol/sph0-wire-protocol]].
 
 ## Teardown in the background
 

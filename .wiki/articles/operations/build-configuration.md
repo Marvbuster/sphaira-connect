@@ -1,7 +1,7 @@
 ---
 title: "Build Configuration — Static libusb, Bridging Header, Sandbox Off"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: operations
 tags: [xcode, build, libusb, linker, sandbox, hardened-runtime, pbxproj]
 status: current
@@ -14,6 +14,8 @@ code_refs:
   - Sphaira Connect.xcodeproj/project.pbxproj
   - Sphaira Connect/USB/SphairaConnect-Bridging-Header.h
   - CONTRACT.md
+  - .github/workflows/ci.yml
+  - .github/workflows/release.yml
 ---
 
 # Build Configuration
@@ -75,7 +77,7 @@ The Hardened Runtime nevertheless stays on. It costs nothing here (no JIT, no th
 
 `ENABLE_USER_SELECTED_FILES = readonly` describes a sandbox entitlement for user-selected files. With the sandbox off the setting has no practical effect; it stays set so the intent is documented — the app reads the selected titles and never writes back.
 
-Signing uses `CODE_SIGN_STYLE = Automatic` with `DEVELOPMENT_TEAM` set.
+Signing is ad-hoc: `CODE_SIGN_STYLE = Manual` with `CODE_SIGN_IDENTITY = "-"` and no `DEVELOPMENT_TEAM`. The app therefore carries no Developer ID and is not notarised, which is why Gatekeeper wants a right click and "Open" on first launch. The release workflow even fails on purpose if a team identifier shows up in the finished bundle.
 
 ## Concurrency: MainActor as the default
 
@@ -92,8 +94,8 @@ MACOSX_DEPLOYMENT_TARGET = 26.5;
 
 For anything that blocks, it is a trap. That is why every blocking unit, or one running on a background thread, is explicitly marked throughout the project:
 
-- `Sphaira Connect/USB/USBTransport.swift` and `InstallSession.swift`: `final class ... : @unchecked Sendable`, every method `nonisolated`
-- `Sphaira Connect/Core/`: the types carry a leading `nonisolated` (`nonisolated enum CRC32C`, `nonisolated struct Packet`, `nonisolated enum ItemScanner`, …) — the only exception is `struct ProgressTracker`, which does not carry the marker; in the Swift 5 language mode its use from the session produces only a warning ([[architecture/concurrency-and-cancellation]])
+- `USBTransport.swift`, `InstallSession.swift` and `RCMTransport.swift` in `Sphaira Connect/USB/`: `final class ... : @unchecked Sendable`, every method `nonisolated`
+- `Sphaira Connect/Core/`: the types carry a leading `nonisolated` (`nonisolated enum CRC32C`, `nonisolated struct Packet`, `nonisolated enum ItemScanner`, …). The exceptions are `struct HekateRelease` and `struct FuseeRelease`, which never reach the USB thread ([[architecture/concurrency-and-cancellation]])
 
 Without these markers the transfer flow would end up on the MainActor and freeze the UI for the entire duration of an XCI; how the pieces fit together in detail is described in [[architecture/concurrency-and-cancellation]]. The Core types being explicitly `nonisolated` is moreover the prerequisite for them compiling in the test package, which does not have this build setting — see [[operations/testing-strategy]].
 
@@ -115,7 +117,7 @@ The target references this group via `fileSystemSynchronizedGroups`. Everything 
 
 The practical rule that follows, verbatim from `CONTRACT.md`:
 
-> Files live under `Sphaira Connect/` and are compiled automatically via `PBXFileSystemSynchronizedRootGroup`. **Do not touch the project file.**
+> Sources live under `Sphaira Connect/` and are compiled automatically via `PBXFileSystemSynchronizedRootGroup`. **Do not touch the project file.**
 
 So a new Swift file is simply created. Anyone who instead tries to register it "properly" in `project.pbxproj` produces a duplicate compilation entry or an inconsistent project. The format requires `objectVersion = 77` and is therefore tied to newer Xcode versions.
 
@@ -124,6 +126,13 @@ For tools and agents this also means: a diff that changes `project.pbxproj` is a
 ## Versioning
 
 `MARKETING_VERSION` (currently `1.2`) and `CURRENT_PROJECT_VERSION` (currently `1`) in the pbxproj are, according to `.wiki/wiki.config.md`, the single source for version and build number; the release notes under `release_notes/` follow them. The Info.plist is generated (`GENERATE_INFOPLIST_FILE = YES`), so there is no second place where a version could live.
+
+## CI and release builds
+
+Two GitHub Actions workflows build the app on `macos-26` runners, which are arm64 and have Homebrew at exactly the prefix `OTHER_LDFLAGS` points at. Both install libusb via `brew` and run the Core tests first.
+
+- `.github/workflows/ci.yml` runs on pushes to `main`, on pull requests and by hand. It builds Debug and Release and uploads a DMG named after the short commit hash, kept for 14 days.
+- `.github/workflows/release.yml` runs on a `v*` tag or by hand. It packages the Release build as ZIP and DMG, verifies the signature in both and publishes a GitHub release with the build notes from the matching version folder under `release_notes/` and the SHA-256 checksums.
 
 ## Checklist for build failures
 

@@ -1,7 +1,7 @@
 ---
 title: "Install Session Flow — The State Machine"
 created: 2026-07-26
-updated: 2026-12-10
+updated: 2026-12-23
 category: protocol
 tags: [protocol, state-machine, installsession, transfer, error-handling]
 status: current
@@ -10,6 +10,7 @@ related:
   - protocol/progress-tracking
   - architecture/concurrency-and-cancellation
   - architecture/queue-and-file-scanning
+  - architecture/dump-integrity-check
   - architecture/system-overview
   - usb/libusb-transport
   - operations/troubleshooting
@@ -17,6 +18,7 @@ code_refs:
   - Sphaira Connect/USB/InstallSession.swift
   - Sphaira Connect/Core/SphairaProtocol.swift
   - Sphaira Connect/Core/InstallItem.swift
+  - Sphaira Connect/Core/TransferCompletion.swift
   - CONTRACT.md
 ---
 
@@ -82,8 +84,8 @@ for item in items {
     tableBytes.append(contentsOf: Array((item.displayName + "\n").utf8))
 }
 
-// The Switch's first packet carries no content — decode checks
-// magic and CRC, nothing else matters here.
+// The first packet from the Switch carries no payload — decode validates
+// magic and CRC, and nothing else matters here.
 _ = try transport.readPacket(cancel: cancel)
 try transport.send(.ok, arg3: UInt32(tableBytes.count), arg4: 0, cancel: cancel)
 try transport.write(tableBytes, cancel: cancel)
@@ -94,7 +96,7 @@ separator, no special handling of the last entry.** The last entry ends with `\n
 length in bytes (not in characters!) is sent ahead in `arg3` of the OK packet so the Switch knows
 how much to read in.
 
-Two consequences you have to be aware of:
+Three consequences you have to be aware of:
 
 - **A `\n` inside a file name splits the entry in two.** On APFS that is a legal character. The
   scanner does not filter it out ([[architecture/queue-and-file-scanning]]) — the indices would
@@ -120,14 +122,14 @@ while true {
     switch packet.command {
     case SphairaCommand.quit.rawValue:
         try transport.send(.ok, arg3: 0, arg4: 0, cancel: cancel)
-        onLog("Switch hat die Sitzung beendet.")
+        onLog(String(localized: "Switch hat die Sitzung beendet."))
         return
 
     case SphairaCommand.open.rawValue:
         let index = Int(packet.arg3)
         guard items.indices.contains(index) else {
             try transport.send(.error, arg3: 0, arg4: 0, cancel: cancel)
-            throw InstallError.fileUnreadable(path: "#\(index)", reason: "Dateiindex außerhalb der Liste")
+            throw InstallError.fileUnreadable(path: "#\(index)", reason: String(localized: "Dateiindex außerhalb der Liste"))
         }
         …
     default:
@@ -163,7 +165,7 @@ while true {
     }
 
     try file.seek(toOffset: offset)
-    // nil means end of file — treat it as an empty answer.
+    // nil means end of file — treat it as an empty response.
     chunk = [UInt8](try file.read(upToCount: requested) ?? Data())
 
     try transport.send(.ok, arg3: UInt32(chunk.count), arg4: CRC32C.checksum(chunk), cancel: cancel)
@@ -174,7 +176,7 @@ while true {
 }
 ```
 
-Four points that are not obvious:
+Five points that are not obvious:
 
 1. **The reported size comes from `seekToEnd()`, not from `item.byteCount`.** What counts is the
    state of the file at the moment of transfer; `byteCount` from the scan only feeds the overall
@@ -192,7 +194,9 @@ Four points that are not obvious:
 5. **The completion check allows a small shortfall.** The rule lives in
    `TransferCompletion.isComplete`: `tracker.sentBytes` may fall short of `size` by up to 4 MiB,
    as long as at least half of the file was requested. Container padding at the end of the last
-   entry and the metadata entries Sphaira never reads are not explicitly requested. Details and the field case that caused this in
+   entry and the metadata entries Sphaira never reads are not explicitly requested. Anything below
+   that ends as `.skipped`, a neutral state of its own: on the wire, an already installed title and a
+   rejected file look the same. Details and the field case that caused this in
    [[operations/troubleshooting]], case 10.
 
 ## 5. When a file fails
@@ -202,10 +206,10 @@ The most interesting part of the machine. `transferFile` returns `Bool` instead 
 ```swift
 /// Returns `true` if the file was transferred completely.
 ///
-/// On a file error an error packet goes to the Switch. Sphaira then aborts the
-/// whole installation, but still sends the closing respectively quit command —
-/// which the command loop answers as usual. That way the session ends in an
-/// orderly fashion instead of with an abrupt USB drop.
+/// On a file error an error packet goes to the Switch. Sphaira then aborts
+/// the whole installation, but still sends the finish or quit command — the
+/// command loop answers that one normally. The session therefore ends in an
+/// orderly fashion instead of with an abrupt USB disconnect.
 ```
 
 Concretely: if the file cannot be opened, or a `seek`/`read` fails halfway through (volume removed,
@@ -215,7 +219,7 @@ permissions withdrawn), it calls `reportFailure`:
 func reportFailure(_ reason: String) throws {
     try transport.send(.error, arg3: 0, arg4: 0, cancel: cancel)
     onItemState(index, .failed(reason))
-    onLog("Fehler bei \(item.displayName): \(reason)")
+    onLog(String(localized: "Fehler bei \(item.displayName): \(reason)"))
 }
 ```
 
@@ -237,21 +241,25 @@ if transferred {
 ```
 
 Only files that were **actually transferred** increase `completedBytes`; otherwise the overall
-progress would jump over a failed file and end up showing more bytes than ever went over the wire.
-The overall progress of a running transfer is accordingly `completedBytes + tracker.clampedSent`.
+progress would jump over a failed or skipped file and end up showing more bytes than ever went over
+the wire. The overall progress of a running transfer is accordingly `completedBytes +
+tracker.clampedSent`. The last snapshot of a successful file reports its full size instead
+([[protocol/progress-tracking]]).
 
 The state messages are terse:
 
 | Moment | `onItemState` | `onLog` |
 |---|---|---|
+| File list sent | — | "Namensliste mit *n* Einträgen gesendet." |
 | File start | `.transferring` | "Übertrage *name* …" |
 | File error | `.failed(reason)` | "Fehler bei *name*: *reason*" |
+| File closed far too early | `.skipped(reason)` | "*name*: *reason*. Meist ist der Titel schon installiert; sonst hat Sphaira die Datei verworfen." |
 | File end | `.done` | "*name* fertig übertragen." |
 | Session end | — | "Switch hat die Sitzung beendet." |
 
 `InstallerModel` tallies `.done` messages in the `DoneCounter` and derives
 `.finished(transferred:)` from it — details in [[architecture/concurrency-and-cancellation]].
-Before `onItemState(index, .done)` there is a forced `emitProgress(force: true)`, so that the final
+Before `.done` or `.skipped` is reported there is a forced `emitProgress(force: true, …)`, so that the final
 display does not fall victim to the 100 ms throttling.
 
 ## 7. Cancellation

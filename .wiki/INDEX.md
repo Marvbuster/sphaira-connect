@@ -1,7 +1,7 @@
 # Sphaira Connect — Wiki Index
 
 > Auto-maintained. Regenerate with `/wiki-index` (or `wiki ls sphaira-connect`).
-> **Last updated:** 2026-12-10 | **Articles:** 14 (planned) | **Archived:** 0 | **App:** v1.2 (Build 1)
+> **Last updated:** 2026-12-23 | **Articles:** 14 | **Archived:** 0 | **App:** v1.2 (Build 1)
 
 ---
 
@@ -26,13 +26,13 @@
 ## UI (2)
 
 - [Design System — Liquid Glass, Tokens and the No-Glass-on-Glass Rule](articles/ui/design-system-liquid-glass.md) — Spacing/fonts/colors, three state tints, `GlassBackground` on top of the native `glassEffect`, `VisualEffectBlur`, `connectCard` as glass-free grouping, GlassButton
-- [Window and Views — RootView, WindowStyleConfigurator and the View Building Blocks](articles/ui/window-and-views.md) — RootView ZStack with overlays in the title-bar zone, NSWindow resizing animated via `sizeKey`, DropZone/QueueList/ProgressPanel/LogConsole
+- [Window and Views — RootView, WindowStyleConfigurator and the View Building Blocks](articles/ui/window-and-views.md) — RootView ZStack with overlays in the title-bar zone, NSWindow resizing animated via `sizeKey`, mode switcher, countdown badge, DropZone/QueueList/ProgressPanel/LogConsole, RCM views
 
 ## Operations (3)
 
-- [Build Configuration — Static libusb, Bridging Header, Sandbox Off](articles/operations/build-configuration.md) — `/opt/homebrew/lib/libusb-1.0.a` in OTHER_LDFLAGS, header search path, `ENABLE_APP_SANDBOX = NO` with Hardened Runtime enabled, MainActor default, file-system-synchronized group
-- [Testing Strategy — SwiftPM Package with a Symlink to Core](articles/operations/testing-strategy.md) — `SphairaCoreTests` with `Sources/SphairaCore` → `Sphaira Connect/Core`, `swift test` with Swift Testing, the mandatory cases from the contract
-- [Troubleshooting — Field Findings and Their Fixes](articles/operations/troubleshooting.md) — The high-water-mark bug, blocking `libusb_close`/`libusb_exit`, partial bytes despite TIMEOUT, `accessDenied`, AsyncStream fallback, duplicated names, restored window size
+- [Build Configuration — Static libusb, Bridging Header, Sandbox Off](articles/operations/build-configuration.md) — `/opt/homebrew/lib/libusb-1.0.a` in OTHER_LDFLAGS, header search path, `ENABLE_APP_SANDBOX = NO` with Hardened Runtime enabled, MainActor default, file-system-synchronized group, ad-hoc signing, CI and release workflows
+- [Testing Strategy — SwiftPM Package with a Symlink to Core](articles/operations/testing-strategy.md) — `SphairaCoreTests` with `Sources/SphairaCore` → `Sphaira Connect/Core`, `swift test` with Swift Testing, 84 tests in 13 files, the mandatory cases from the contract
+- [Troubleshooting — Field Findings and Their Fixes](articles/operations/troubleshooting.md) — The high-water-mark bug, blocking `libusb_close`/`libusb_exit`, partial bytes despite TIMEOUT, `accessDenied`, AsyncStream fallback, duplicated names, restored window size, completion tolerance, the libnx placeholder serial
 
 ---
 

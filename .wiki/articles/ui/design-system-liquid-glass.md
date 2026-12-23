@@ -1,7 +1,7 @@
 ---
 title: "Design System — Liquid Glass, Tokens and the No-Glass-on-Glass Rule"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: ui
 tags: [design-system, liquid-glass, swiftui, appkit, tokens, macos-26]
 status: current
@@ -13,6 +13,8 @@ code_refs:
   - Sphaira Connect/Shared/GlassEffectTheme.swift
   - Sphaira Connect/Shared/GlassButton.swift
   - Sphaira Connect/Shared/GlassInteractive.swift
+  - Sphaira Connect/Features/Views/ModeSwitcherView.swift
+  - Sphaira Connect/Features/Views/RCMPresetView.swift
 ---
 
 # Design System
@@ -32,8 +34,8 @@ Four files under `Sphaira Connect/Shared/` make up the entire visual vocabulary:
 The state tints are the most conspicuous part of the interface — the window changes its overall mood with the phase of the transfer:
 
 ```swift
-static let backgroundTint = Color(hex: 0x0B1220, alpha: 0.45)        // calm blue, base state
-static let backgroundTintActive = Color(hex: 0x0E2416, alpha: 0.42)  // greenish, during the transfer
+static let backgroundTint = Color(hex: 0x0B1220, alpha: 0.45)        // calm blue, idle state
+static let backgroundTintActive = Color(hex: 0x0E2416, alpha: 0.42)  // greenish, while transferring
 static let backgroundTintError = Color(hex: 0x2A0E12, alpha: 0.42)   // reddish, on errors
 ```
 
@@ -79,7 +81,13 @@ struct GlassBackground: View {
 
 The native `glassEffect` of macOS 26 does the actual work — refraction, edge highlight, adaptation to whatever is behind it. The special case `tint == .clear` prevents a transparent color from being passed in as a tint; plain `.regular` is used instead.
 
-In this project `GlassBackground` is used in exactly **one** place: the `StatusPill` in the title-bar zone. That is precisely where it belongs — the pill floats freely above the window background and does not sit inside any other glass surface.
+In this project `GlassBackground` is used in three places, none of which sits inside another glass surface:
+
+| View | Call |
+|---|---|
+| `StatusPill` | radius 12, tinted with the status color at 0.15 |
+| `ModeSwitcherView` | radius 14, `tint: .clear`, behind the two mode buttons |
+| `RCMPresetView` | radius 12 per preset card, accent color at 0.15 when selected, otherwise `.clear` |
 
 ## VisualEffectBlur — the blur behind the window
 
@@ -98,7 +106,7 @@ struct VisualEffectBlur: NSViewRepresentable {
 
 The comment above it names the reason for the detour through AppKit:
 
-> Blur behind the window — glassEffect cannot sample the desktop behind the window, NSVisualEffectView can.
+> Blur behind the window — glassEffect cannot sample the desktop behind the window, but NSVisualEffectView can.
 
 That is the crucial division of labour: `glassEffect` refracts whatever lies **inside the window** behind the element. What is on the desktop behind the window pane is only seen by `NSVisualEffectView` with `blendingMode = .behindWindow`. This is why the blur forms the bottom layer of the `ZStack` in `RootView`, and why the window has to be transparent in the first place (`isOpaque = false`, `backgroundColor = .clear` in `WindowStyleConfigurator`).
 
@@ -108,8 +116,8 @@ That is the crucial division of labour: `glassEffect` refracts whatever lies **i
 
 ```swift
 extension View {
-    // Grouping without a glass effect for areas that themselves contain glass
-    // elements (glass in glass is unsupported and renders blurry)
+    // Grouping without a glass effect, for areas that contain glass elements
+    // themselves (glass inside glass is unsupported and renders blurry)
     func connectCard(radius: CGFloat = 14, tint: Color = Colors.backgroundTint) -> some View {
         background(
             RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -124,19 +132,20 @@ This is the practically most important rule of the design system. Nested glass i
 
 Instead of glass, `connectCard` therefore uses the classic combination of a color fill and `.thinMaterial`. Visually close enough, but nestable.
 
-`connectCard` is applied to exactly the three areas that can themselves contain controls or glass surfaces:
+`connectCard` is applied to four areas:
 
 | View | Call |
 |---|---|
 | `QueueListView` | `.connectCard()` (radius 14) |
 | `ProgressPanelView` | `.connectCard()` (radius 14) |
 | `LogConsoleView` | `.connectCard(radius: 12)` |
+| RCM progress in `RootView` | `.connectCard(radius: 12)` |
 
-`DropZoneView` uses neither background but its own dashed border with a very faint fill — a drop zone should not look like a card, it should look like a hole.
+`DropZoneView` and its RCM counterpart `RCMPayloadPickerView` use neither background but its own dashed border with a very faint fill — a drop zone should not look like a card, it should look like a hole.
 
 ## GlassButton
 
-`GlassButton` is the project's only button. Four kinds, two sizes:
+`GlassButton` is the button of the action bars. Smaller controls such as the mode switcher, the preset cards or the remove button in the queue are plain SwiftUI buttons. Four kinds, two sizes:
 
 ```swift
 enum GlassButtonKind { case clear, green, red, orange }
@@ -166,7 +175,7 @@ private var glass: Glass {
 }
 ```
 
-`.interactive()` enables the glass's native reaction to pointer and press. The tints are deliberately weak at 0.2 opacity — a green button should shimmer greenish, not be green.
+`.interactive()` enables the glass's native reaction to pointer and press. The tints are deliberately weak at 0.2 opacity — a green button should shimmer greenish, not be green. Orange is used for "Payload injizieren" in the RCM mode.
 
 Around it, four deliberate decisions:
 
@@ -190,7 +199,7 @@ Two details that are easy to get wrong:
 - The overlay is `.allowsHitTesting(false)`. Without that it would swallow the very click it visually advertises.
 - The `hovered` state lives in the modifier, not in the button. That makes `glassInteractive` applicable to arbitrary views independently of `GlassButton`.
 
-Right now only `GlassButton` uses it (in `body`, directly after `contentShape`). `QueueRow` in `QueueListView` brings its own, different hover logic, because a table row should not cast a shadow.
+`GlassButton` uses it (in `body`, directly after `contentShape`), and so do the two buttons in `ModeSwitcherView` with radius 10. `QueueRow` in `QueueListView` brings its own, different hover logic, because a table row should not cast a shadow.
 
 ## In summary: which background do I use?
 

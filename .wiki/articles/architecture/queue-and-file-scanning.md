@@ -1,7 +1,7 @@
 ---
 title: "Queue and File Scanning — InstallItem, ItemScanner, ByteFormat"
 created: 2026-07-26
-updated: 2026-12-10
+updated: 2026-12-23
 category: architecture
 tags: [queue, file-scanning, filemanager, sorting, formatting, core]
 status: current
@@ -12,6 +12,7 @@ related:
   - protocol/progress-tracking
   - ui/window-and-views
   - operations/testing-strategy
+  - architecture/dump-integrity-check
 code_refs:
   - Sphaira Connect/Core/InstallItem.swift
   - Sphaira Connect/Core/ByteFormat.swift
@@ -39,6 +40,8 @@ nonisolated struct InstallItem: Identifiable, Equatable, Sendable {
         case failed(String)
     }
 
+    enum Integrity: Equatable, Sendable { … }
+
     let id: UUID
     let url: URL
     let displayName: String     // File name including extension — goes to the Switch as-is
@@ -61,8 +64,10 @@ Four details worth knowing:
 - **`id` is a fresh `UUID` per scan.** Two scans of the same file produce two different `id`s;
   identity for SwiftUI lists yes, identity across runs no. Duplicate detection therefore works on
   paths, not on `id`.
-- **`state` is the only mutable field.** Everything else is `let`; state transitions come
-  exclusively from the session's `onItemState`.
+- **`state` and `integrity` are the only mutable fields.** Everything else is `let`. While a session
+  runs, state transitions come from its `onItemState`; before that, `InstallerModel.start()` resets
+  every item to `.queued` or marks a corrupt dump as `.failed`. `integrity` is written only by the
+  background check.
 - **`byteCount` comes from the file system at scan time**, not from the transfer. The size that is
   actually reported to the Switch is determined by the session itself via `file.seekToEnd()`. If a
   file changes between being dropped and the start, the *overall progress* is no longer exact —
@@ -96,8 +101,9 @@ errorHandler: { _, _ in true }
 
 Without that `true`, a single subfolder without read permission — say inside a network share or a
 Time Machine directory — would abort the whole enumeration and silently return half a list. Only
-regular files (`isRegularFileKey`) make it into the result; symlinks to folders and bundles are
-thereby not dragged along.
+regular files (`isRegularFileKey`) make it into the result, so folders, bundles and symlinks do not
+show up as entries themselves. The enumerator runs without options, which means it does descend into
+hidden folders and bundles.
 
 **2. Extension filter.** `installableExtensions` is `["nsp", "xci", "nsz", "xcz"]`, compared
 against `pathExtension.lowercased()`. So `Bravo.XCI` and `echo.NSP` are recognised — explicitly
@@ -145,20 +151,23 @@ func add(urls: [URL]) {
     }
     guard !fresh.isEmpty else { return }
     items.append(contentsOf: fresh)
-    appendLog("\(fresh.count) Datei(en) zur Warteschlange hinzugefügt.")
+    appendLog(String(localized: "\(fresh.count) Datei(en) zur Warteschlange hinzugefügt."))
+    scheduleIntegrityChecks(for: fresh)
 }
 ```
 
 Important: **entries added later are appended to the end, not merged into the sort order.** So the
-overall list is alphabetical throughout only if it was dropped in one go. That is intentional —
-re-sorting would make entries jump out from under the cursor.
+overall list is alphabetical throughout only if it came from a single `add` call: one dropped folder,
+or one selection in the file picker. Several files dropped together do not count as one, because
+`DropZoneView` delivers every dropped URL individually ([[ui/window-and-views]]). Not re-sorting has
+the advantage that entries do not jump out from under the cursor.
 
 `remove(_:)` and `clearAll()` are guarded by `guard !isBusy`: while a transfer is running the list
 must not change, because the session works with a copy and indices (`packet.arg3`,
 `onItemState(index:)`) would otherwise point nowhere. Since corrupt dumps are left out of the
 session, those indices refer to the session's reduced list and are mapped back to the queue in the
-model. `add` is deliberately *not* locked — new
-files then land in the list but do not belong to the running session.
+model. `add` itself has no such guard, but the drop zone is disabled while `isBusy`, so
+nothing can be added through the UI during a transfer either.
 
 ## `ByteFormat` — formatting without a crash and without a formatter
 
@@ -182,19 +191,20 @@ Scaling is **decimal** (steps of 1000, `B, kB, MB, GB, TB, PB`) — the same cou
 the Finder, so that a 17.5 GB XCI is 17.5 GB in the app as well. The formatting is done by hand:
 
 ```swift
-// German number format with exactly one decimal place, without NumberFormatter
-// (it is not thread-safe and the callers are nonisolated).
+// Exactly one decimal place, without NumberFormatter (it is not
+// thread-safe and the callers are nonisolated).
 let tenths = Int((value * 10).rounded())
-return "\(tenths / 10),\(tenths % 10) \(units[unitIndex])"
+return "\(tenths / 10)\(decimalSeparator)\(tenths % 10) \(units[unitIndex])"
 ```
 
 The reason is stated in the comment and hangs directly off
 [[architecture/concurrency-and-cancellation]]: `ByteFormat` lives in `Core/` and is called from
 `nonisolated` contexts; a shared `NumberFormatter` would be a data race there. Below 1000 bytes the
-value is printed as an integer (`"512 B"`), above that always with exactly one decimal place and a
-comma as the decimal separator (the app's UI language is German).
+value is printed as an integer (`"512 B"`), above that always with exactly one decimal place. The
+decimal separator follows the selected language: `decimalSeparator` reads
+`Locale.current.decimalSeparator` on every call, so German shows a comma and English a period.
 
 `duration` returns `m:ss`, and `h:mm:ss` from one hour on; here too the en dash applies for
 `.nan`/`.infinity`/negative values. In `ProgressPanelView` it is fed from
 `(overallTotal − overallSent) / bytesPerSecond`, that is, from the smoothed throughput of
-[[protocol/progress-tracking]].
+[[protocol/progress-tracking]]. `CountdownBadgeView` uses the same function for the large countdown.

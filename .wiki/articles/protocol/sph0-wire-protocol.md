@@ -1,7 +1,7 @@
 ---
 title: "The SPH0 USB Protocol — Packet Format, CRC32C, Commands"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: protocol
 tags: [protocol, sph0, crc32c, packet-format, libusb, little-endian]
 status: current
@@ -74,7 +74,8 @@ reflection of the result (that is already baked into the reflected form). This i
 as in RFC 3720 (iSCSI) and in the `crc32c` hardware instruction of modern CPUs — the far side on
 the Switch computes the same variant.
 
-Reference values, stated in the contract and checked in `CRC32CTests.swift`:
+Reference values, all checked in `CRC32CTests.swift`. The first two are stated in the contract, the
+others are vectors from RFC 3720:
 
 | Input | Result |
 |---|---|
@@ -88,9 +89,9 @@ The signature is generic over `Collection`, not over `[UInt8]`. That is not gold
 without the generic, every packet would have to be copied once at this hot spot.
 
 **Important for understanding the session:** the packet CRC only protects the 20-byte header. The
-actual payload (file list, file blocks) travels alongside it over the wire unprotected — for that,
-the host sends the CRC32C of the block in `arg4` of the corresponding OK packet
-([[protocol/install-session-flow]]).
+actual payload (file list, file blocks) travels outside of it. For file blocks the host sends the
+CRC32C of the block in `arg4` of the corresponding OK packet; the file list goes out without a
+checksum, `arg4` is 0 there ([[protocol/install-session-flow]]).
 
 ## Encoding and decoding
 
@@ -132,7 +133,7 @@ Why this order and not some other:
   crashes instead of reporting an error. The test `lengthCheckedBeforeMagic` locks that down.
 - **Magic before CRC**, because the two errors name different causes. `badMagic` means "this
   answer is not from Sphaira at all" (wrong device, wrong endpoint, bus out of step);
-  `checksumMismatch` means "right peer, broken line". The German error texts in `InstallError` say
+  `checksumMismatch` means "right peer, broken line". The error texts in `InstallError` (German source strings) say
   precisely that: *"Ungültige Paketkennung — Antwort stammt nicht von Sphaira."* versus
   *"Prüfsummenfehler im empfangenen Paket."* A packet with a foreign magic and a correctly
   recomputed CRC is therefore reported as `badMagic`, not accepted as valid.

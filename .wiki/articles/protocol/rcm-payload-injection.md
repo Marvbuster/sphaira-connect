@@ -1,7 +1,7 @@
 ---
 title: "RCM Payload Injection — Fusée Gelée Image, Trigger, Official Presets"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: protocol
 tags: [rcm, fusee-gelee, apx, libusb, tegra, hekate, github-api, cryptokit]
 status: current
@@ -51,15 +51,15 @@ expects, entirely without USB, which is what makes it testable byte-for-byte:
 | Offset | Content |
 |---|---|
 | `0x0` | `rcmLength` (`0x30298`), little-endian `UInt32` — a fixed value every Fusée Gelée implementation uses |
-| `0x2A8` (`addressTableOffset`) | 96 repeated pointers to `intermezzoLocation` (`0x4001F000`), one per 4-byte slot up to the intermezzo itself |
-| after the address table | the 92-byte intermezzo relocator (standard, permissively licensed machine code shared by `fusee-launcher` and ironfoil) |
-| `userPayloadOffset` | the user's own payload (Hekate, Fusée, or any other RCM `.bin`), copied verbatim |
+| `0x2A8` (`addressTableOffset`) | 15,360 repeated pointers to `intermezzoLocation` (`0x4001F000`), one per 4-byte slot of the `0xF000` bytes up to the intermezzo itself (`addressRepeatCount`) |
+| `0xF2A8`, after the address table | the 92-byte intermezzo relocator (standard, permissively licensed machine code shared by `fusee-launcher` and ironfoil), in a slot of `0x1000` bytes |
+| `0x102A8` (`userPayloadOffset`) | the user's own payload (Hekate, Fusée, or any other RCM `.bin`), copied verbatim |
 
 The image is padded up to a `0x1000`-byte boundary. `requiresParityPadding` adds one further
 `0x1000` zero packet whenever the total packet count would be even — an artifact of how the
 vulnerable USB stack reads its transfer, also inherited from the reference implementations.
-`RCMPayloadTests.swift` checks the header, the address table, the intermezzo bytes and the parity
-rule against literal expected byte values, not just "does it not crash".
+`RCMPayloadTests.swift` checks the header, the first address-table entry, the first four intermezzo
+bytes and the user payload against literal expected byte values, plus the padding and the parity rule.
 
 ## The transport — `USB/RCMTransport.swift`
 
@@ -67,13 +67,18 @@ Structurally a sibling of `USBTransport` (see [[usb/libusb-transport]]) but for 
 and a one-shot operation rather than a session:
 
 1. Find the device by `vendorID = 0x0955`, `productID = 0x7321` — the distinct APX
-   (auto-detect/recovery) identifier, not Sphaira's own `0x057E`/`0x3000`.
+   (auto-detect/recovery) identifier, not Sphaira's own `0x057E`/`0x3000` — open it and claim
+   interface 0. There is no wait loop here: without a device, `inject` throws `deviceNotFound`.
 2. Read 16 bytes as the device ID (`readExactly`), surfaced to the UI as a hex string.
 3. Write the image in `RCMPayloadBuilder.packetSize` (`0x1000`)-byte chunks via
    `libusb_bulk_transfer`, reporting `(sent, total)` after every chunk.
 4. Send the parity packet if required.
 5. Trigger the exploit: an oversized `libusb_control_transfer` (device-to-host, 0x7000-byte
-   buffer) that the vulnerable boot ROM never gets to answer — it jumps to the payload first.
+   buffer, 1 s timeout) that the vulnerable boot ROM never gets to answer — it jumps to the payload
+   first.
+
+The bulk transfers use a 5 s timeout and, unlike in `USBTransport`, a timeout counts as an error. There
+is no cancellation either.
 
 ## Interpreting the trigger — `Core/RCMTriggerOutcome.swift`
 
@@ -116,8 +121,13 @@ Both:
 - verify the SHA-256 digest against GitHub's `digest` field when GitHub publishes one,
 - write the result into `~/Library/Application Support/Sphaira Connect/Payloads/`,
 - and reject any asset name that isn't its own last path component — the guard against a
-  path-traversing name like `../hekate_ctcaer_v1.bin`, covered explicitly by
-  `HekateReleaseTests`/`FuseeReleaseTests`.
+  path-traversing name like `../hekate_ctcaer_v1.bin`, covered explicitly by `HekateReleaseTests`.
+  `FuseeReleaseTests` covers similarly named assets such as `fusee-primary.bin`.
+
+The Hekate file keeps its asset name. Fusée is stored as `fusee-<tag>.bin`, so `FuseeDownloader` runs
+the same path check over the release tag. The release lists load as soon as the preset cards appear,
+so opening the RCM mode already contacts the GitHub API; a payload is only downloaded once a version
+is picked from the menu.
 
 Downloading and selecting a preset only populates `payloadURL` — exactly like picking a file
 manually. It never calls `inject()`.
@@ -129,9 +139,9 @@ manually. It never calls `inject()`.
 `Phase` enum (`idle`/`preparing`/`injecting`/`succeeded`/`failed`), and its own 2-second
 `isRCMAttached()` polling loop — independent of `InstallerModel.startMonitoring()`, since the two
 modes watch for different USB devices. `RootView` switches between the Sphaira-installer and the
-RCM view with a segmented mode picker ([[ui/window-and-views]], `ModeSwitcherView`), stopping and
-restarting whichever monitor is no longer active.
+RCM view with a segmented mode picker ([[ui/window-and-views]], `ModeSwitcherView`). On a change it
+stops both monitors and starts the one for the selected mode.
 
-Since v1.2, `.progress` also carries a `bytesPerSecond` — the `.injecting` phase feeds the same
+Since v1.2, `.progress` also carries `bytesPerSecond` and `sampleCount` — the `.injecting` phase feeds the same
 `Core/ProgressTracker` the installer uses into the large remaining-time countdown at the top of the
 window (see [[protocol/progress-tracking]] for how, [[ui/window-and-views]] for the badge itself).

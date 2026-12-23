@@ -1,7 +1,7 @@
 ---
 title: "Concurrency and Cancellation — MainActor Default, Event Channel, CancelFlag"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: architecture
 tags: [concurrency, mainactor, asyncstream, cancellation, sendable, threading]
 status: current
@@ -11,10 +11,12 @@ related:
   - protocol/progress-tracking
   - usb/libusb-transport
   - operations/troubleshooting
+  - architecture/dump-integrity-check
 code_refs:
   - Sphaira Connect/Features/InstallerModel.swift
   - Sphaira Connect/USB/InstallSession.swift
   - Sphaira Connect/USB/USBTransport.swift
+  - Sphaira Connect/Features/RCMInjectorModel.swift
 ---
 
 # Concurrency and Cancellation
@@ -22,8 +24,8 @@ code_refs:
 The project builds with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`: **every type is `@MainActor`
 by default** unless stated otherwise. For an app whose core job is making blocking
 `libusb_bulk_transfer` calls for hours on end, that is exactly the wrong default — which is why
-`Core/` and `USB/` are marked `nonisolated` almost throughout (the sole exception is
-`ProgressTracker`, see Pitfalls), the session runs inside a `Task.detached`, and **every** piece of
+`Core/` and `USB/` are marked `nonisolated` almost throughout (the exceptions are `HekateRelease`,
+`FuseeRelease` and `LibUSBProbe`, see Pitfalls), the session runs inside a `Task.detached`, and **every** piece of
 feedback comes back through exactly one ordered `AsyncStream`. Cancellation does not go through
 `Task.cancel()` but through an `NSLock`-guarded flag that the blocking loops poll between two USB
 timeouts.
@@ -40,8 +42,10 @@ nonisolated struct TransferProgress: Equatable, Sendable { … }
 ```
 
 Without that `nonisolated`, `CRC32C.checksum` would be a MainActor call and simply unreachable
-from `InstallSession`. For the two classes in `USB/`, `nonisolated` alone is not enough, because
-they hold mutable state:
+from `InstallSession`. The three classes in `USB/` (`USBTransport`, `InstallSession`,
+`RCMTransport`) are instead declared `@unchecked Sendable`, with every member marked `nonisolated`
+individually. `USBTransport` is the one that holds mutable state, so there the annotation has to go
+one step further:
 
 ```swift
 final class USBTransport: @unchecked Sendable {
@@ -64,6 +68,7 @@ Task.detached(priority: .userInitiated) {
         try session.run(
             onLog: { continuation.yield(.log($0)) },
             …
+            onItemState: { index, state in … },
             cancel: { flag.isSet() }
         )
         continuation.yield(.finished(transferred: doneCounter.value()))
@@ -84,8 +89,8 @@ The obvious approach would have been to send each callback back as a `Task { @Ma
 That is wrong, and the comment in the code says why:
 
 ```swift
-/// Feedback from the session. It travels through exactly one ordered channel
-/// so that progress and log lines do not arrive out of order — individual
+/// Callbacks from the session. They travel through exactly one ordered channel
+/// so progress and log lines cannot arrive out of order — individual
 /// unstructured tasks guarantee no ordering.
 fileprivate enum SessionEvent: Sendable { … }
 ```
@@ -101,11 +106,11 @@ eventTask = Task { @MainActor [weak self] in
     for await event in stream {
         self?.apply(event)
     }
-    // The stream ended without a completion event arriving.
+    // The stream ended without a terminal event arriving. …
     guard let self, self.isBusy else { return }
     self.progress = nil
     self.phase = .idle
-    self.appendLog("Sitzung ohne Abschlussmeldung beendet.")
+    self.appendLog(String(localized: "Sitzung ohne Abschlussmeldung beendet."))
 }
 ```
 
@@ -136,9 +141,12 @@ session thread**, right inside the `onItemState` callback, before the event goes
 ```swift
 onItemState: { index, state in
     if state == .done { doneCounter.increment() }
-    continuation.yield(.itemState(index: index, state: state))
+    continuation.yield(.itemState(index: indexMap[index], state: state))
 },
 ```
+
+`indexMap` translates the session's index back into the queue position, because corrupt dumps are
+left out of the session ([[architecture/dump-integrity-check]]).
 
 That way the value is already final when `.finished(transferred:)` is created — the completion
 message does not depend on whether the MainActor side has processed the preceding events yet.
@@ -156,7 +164,7 @@ inside C calls. Instead every blocking loop checks the flag between two timeouts
 
 ```swift
 if code == 0 || code == Self.errorTimeout {
-    // Even on a timeout, partial bytes may have arrived.
+    // Some bytes may have arrived even on a timeout.
     received += Int(transferred)
 }
 ```
@@ -203,16 +211,22 @@ let attached = await Task.detached(priority: .utility) {
 
 `isSwitchAttached()` sets up and tears down its own libusb context every time and is therefore
 short-lived, but blocking nonetheless. A `Task.isCancelled` check before the write and a
-`catch break` around the `Task.sleep` make sure that `stopMonitoring()` (called from
-`RootView.onDisappear`) takes effect cleanly.
+`break` in the `catch` around the `Task.sleep` make sure that `stopMonitoring()` takes effect cleanly.
+`RootView` calls it in `onDisappear` and whenever the mode changes.
+
+`RCMInjectorModel` is built the same way for the second mode: its own two-second loop around
+`RCMTransport.isRCMAttached()`, a `Task.detached` for the injection and one ordered `AsyncStream` of
+`RCMEvent` values. It has no cancel flag, because an injection cannot be cancelled
+([[protocol/rcm-payload-injection]]).
 
 ## Pitfalls
 
 - **New code in `Core/` without `nonisolated`** is automatically MainActor-isolated. In the
   project's Swift 5 language mode, calling it from a `nonisolated` context is only a **warning**,
-  not an error — `struct ProgressTracker` (declared without `nonisolated`) is used exactly that
-  way from `InstallSession.transferFile` and still compiles. Under the Swift 6 language mode this
-  would become a compiler error; mark new Core types `nonisolated` explicitly for that reason.
+  not an error, and under the Swift 6 language mode it would become a compiler error. Mark new Core
+  types `nonisolated` explicitly for that reason. The two Core types without the keyword today,
+  `HekateRelease` and `FuseeRelease`, are only used by the downloaders and view models. In `USB/`,
+  the unused `LibUSBProbe` lacks it as well.
 - **Avoid `NumberFormatter` and friends.** `ByteFormat` formats by hand because its callers are
   `nonisolated`; see [[architecture/queue-and-file-scanning]].
 - **No `await` in the `cancel` closure.** It is a synchronous `() -> Bool` and is called deep

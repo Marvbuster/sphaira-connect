@@ -1,7 +1,7 @@
 ---
 title: "Troubleshooting — Field Findings and Their Fixes"
 created: 2026-07-26
-updated: 2026-12-10
+updated: 2026-12-23
 category: operations
 tags: [troubleshooting, field-findings, libusb, progress, nswindow, cancellation]
 status: current
@@ -18,6 +18,8 @@ code_refs:
   - Sphaira Connect/USB/InstallSession.swift
   - Sphaira Connect/Features/InstallerModel.swift
   - Sphaira Connect/Core/ProgressTracker.swift
+  - Sphaira Connect/Core/TransferCompletion.swift
+  - Sphaira Connect/Core/DeviceSerial.swift
   - Sphaira Connect/Shared/WindowStyleConfigurator.swift
   - SphairaCoreTests/Tests/SphairaCoreTests/ProgressTrackerTests.swift
 ---
@@ -32,16 +34,17 @@ This page collects bugs that actually occurred while building Sphaira Connect �
 
 **Symptom.** While transferring an XCI, the progress bar shows 100 % within the first second and then sits there for minutes. With NSP files it was inconspicuous or much less pronounced.
 
-**Cause.** Progress was computed as a **high-water mark** over the position requested by the Switch: `max(so far, offset + bytes read)` — which is still how the original flow in `CONTRACT.md` describes it. The assumption behind it is that the peer reads a file from front to back. Sphaira does not do that: it reads header and partition data scattered across the file, with an XCI often near the end of the file on the very first access. A single 64 KB block at offset 17.4 GB sets the high-water mark to 17.4 GB out of 17.5 GB.
+**Cause.** Progress was computed as a **high-water mark** over the position requested by the Switch: `max(so far, offset + bytes read)`, as the first version of `CONTRACT.md` prescribed it (the contract has been corrected since). The assumption behind it is that the peer reads a file from front to back. Sphaira does not do that: it reads header and partition data scattered across the file, with an XCI often near the end of the file on the very first access. A single 64 KB block at offset 17.4 GB sets the high-water mark to 17.4 GB out of 17.5 GB.
 
 **Fix.** `ProgressTracker` now counts only the **bytes actually transferred** and ignores the position completely:
 
 ```swift
-/// Records a transferred block.
+/// Counts one transferred chunk.
 ///
-/// The position requested by the Switch is deliberately NOT taken into account:
-/// it reads header and partition data across the file, often early on near the
-/// end. A high-water mark over the highest position would sit at 100 % at once.
+/// The offset requested by the Switch is deliberately NOT taken into account:
+/// it reads header and partition data all over the file, often near the end
+/// early on. A high-water mark over the highest offset would therefore jump
+/// straight to 100 %.
 mutating func record(chunkSize: Int) {
     guard chunkSize > 0 else { return }
     sentBytes += Int64(chunkSize)
@@ -98,7 +101,7 @@ Nulling out the references **before** dispatching the block is part of the fix: 
 
 ```swift
 if code == 0 || code == Self.errorTimeout {
-    // Even on a timeout, partial bytes may have arrived.
+    // Some bytes may have arrived even on a timeout.
     received += Int(transferred)
 }
 ```
@@ -119,7 +122,7 @@ if code == 0 || code == Self.errorTimeout {
 if claimResult == Self.errorAccess { throw InstallError.accessDenied }
 ```
 
-`InstallError.accessDenied` carries a German plain-text message that ends up in the footnote of the action bar and in the log. For the build side of the problem see [[operations/build-configuration]].
+`InstallError.accessDenied` carries a localized plain-text message that ends up in the footnote of the action bar and in the log. For the build side of the problem see [[operations/build-configuration]].
 
 ---
 
@@ -136,13 +139,13 @@ eventTask = Task { @MainActor [weak self] in
     for await event in stream {
         self?.apply(event)
     }
-    // The stream ended without a completion event arriving.
-    // Without this fallback the UI would stay stuck on "running"
-    // with "Cancel" active even though nothing is happening.
+    // The stream ended without a terminal event arriving. Without this
+    // fallback the UI would stay stuck on "in progress" with "Cancel"
+    // still enabled, even though nothing is happening any more.
     guard let self, self.isBusy else { return }
     self.progress = nil
     self.phase = .idle
-    self.appendLog("Sitzung ohne Abschlussmeldung beendet.")
+    self.appendLog(String(localized: "Sitzung ohne Abschlussmeldung beendet."))
 }
 ```
 
@@ -164,15 +167,19 @@ For the same reason a separate `DoneCounter` (with an `NSLock`) counts the finis
 
 ```swift
 case .device(let info):
-    deviceSummary = "\(info.product) · \(info.serial)"
     phase = .transferring
     // info.product already contains "Nintendo Switch" — prefixing the
     // manufacturer would produce "Nintendo Nintendo Switch".
-    appendLog("Verbunden: \(info.product) (Seriennummer \(info.serial))")
+    if let serial = DeviceSerial.display(info.serial) {
+        deviceSummary = "\(info.product) · \(serial)"
+        appendLog(String(localized: "Verbunden: \(info.product) (Seriennummer \(serial))"))
+    } else {
+        deviceSummary = info.product
+        appendLog(String(localized: "Verbunden: \(info.product)"))
+    }
 ```
 
-The serial part has since moved behind `DeviceSerial.display` (case 11); the rule about `product`
-is unchanged.
+Why the serial goes through `DeviceSerial.display` is covered in case 11.
 
 `DeviceInfo.manufacturer` is still determined, just not displayed.
 
@@ -187,8 +194,8 @@ is unchanged.
 **Fix.** Switch persistence off and fit to the content once, with a delay:
 
 ```swift
-// At launch AppKit restores the last saved frame — switch persistence
-// off and fit to the content once.
+// On launch AppKit restores the last saved frame — turn that
+// persistence off and fit to the content once.
 window.setFrameAutosaveName("")
 window.isRestorable = false
 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -217,9 +224,9 @@ The worst case is therefore a stalled write block. That is precisely why the wri
 The flag itself is a small class with an `NSLock`, not a model property:
 
 ```swift
-/// Cancellation flag with atomic access. Read from the session's cancel
-/// closure — which must never wait on MainActor state, otherwise the USB
-/// thread blocks against the main thread.
+/// Cancellation flag with atomic access. Read from the session's cancel closure —
+/// which must never wait on MainActor state, otherwise the USB thread deadlocks
+/// against the main thread.
 fileprivate nonisolated final class CancelFlag: @unchecked Sendable
 ```
 
@@ -234,8 +241,8 @@ Accessing `@Observable` state from the `cancel` closure would be the classic dea
 **Fix.** `InstallSession.transferFile` returns a boolean, and only a `true` counts:
 
 ```swift
-// Count only bytes actually transferred, otherwise the overall
-// progress jumps over a failed file.
+// Only count bytes that were actually transferred, otherwise the
+// overall progress jumps across a file that failed.
 if transferred {
     completedBytes += items[index].byteCount
 }

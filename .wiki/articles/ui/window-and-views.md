@@ -1,7 +1,7 @@
 ---
 title: "Window and Views — RootView, WindowStyleConfigurator and the View Building Blocks"
 created: 2026-07-26
-updated: 2026-07-26
+updated: 2026-12-23
 category: ui
 tags: [swiftui, appkit, nswindow, rootview, views, layout]
 status: current
@@ -9,6 +9,9 @@ related:
   - ui/design-system-liquid-glass
   - architecture/system-overview
   - architecture/queue-and-file-scanning
+  - architecture/dump-integrity-check
+  - protocol/progress-tracking
+  - protocol/rcm-payload-injection
   - operations/troubleshooting
 code_refs:
   - Sphaira Connect/Features/Views/RootView.swift
@@ -20,11 +23,13 @@ code_refs:
   - Sphaira Connect/Features/Views/LogConsoleView.swift
   - Sphaira Connect/Features/Views/ModeSwitcherView.swift
   - Sphaira Connect/Features/Views/CountdownBadgeView.swift
+  - Sphaira Connect/Features/Views/RCMPresetView.swift
+  - Sphaira Connect/Features/Views/RCMPayloadPickerView.swift
 ---
 
 # Window and Views
 
-The interface has no navigation, no tabs and no second screen — it is **one** window that fits its size to the content and its base color to the phase of the transfer. The assembly lives entirely in `RootView`; the window itself is configured by `WindowStyleConfigurator`, an `NSViewRepresentable` with no visible content. The five building blocks below it (drop zone, queue, progress, log, status indicator) are pure presentation: they take values in and hand actions back out as closures.
+The interface has no navigation and no second screen — it is **one** window with a switch between two modes (Sphaira installation and RCM payload) that fits its size to the content and its base color to the phase of the transfer. The assembly lives entirely in `RootView`; the window itself is configured by `WindowStyleConfigurator`, an `NSViewRepresentable` with no visible content. The building blocks below it (mode switcher, countdown, drop zone, queue, progress, log, status indicator and the two RCM views) are pure presentation: they take values in and hand actions back out as closures.
 
 ## RootView — the ZStack
 
@@ -41,7 +46,7 @@ ZStack {
         .padding(.top, Spacing.md)
         .padding(.bottom, Spacing.lg)
 
-    // Configures the NSWindow and makes it follow the content with an animation.
+    // Configures the NSWindow and lets it follow the content with animation.
     WindowStyleConfigurator(sizeKey: sizeKey)
         .allowsHitTesting(false)
         .frame(width: 0, height: 0)
@@ -96,7 +101,9 @@ title-bar zone:
 .overlay(alignment: .topTrailing) {
     StatusPill(
         attached: mode == .install ? model.switchAttached : rcmModel.rcmAttached,
-        deviceSummary: mode == .install ? model.deviceSummary : (rcmModel.rcmAttached ? "Switch · RCM" : nil)
+        deviceSummary: mode == .install
+            ? model.deviceSummary
+            : (rcmModel.rcmAttached ? String(localized: "Switch · RCM") : nil)
     )
         .padding(.trailing, 14)
         .offset(y: -24)
@@ -105,7 +112,7 @@ title-bar zone:
 
 The `padding(.leading, 80)` keeps clear of the traffic-light buttons, which `WindowStyleConfigurator` deliberately leaves visible. The title is `accessibilityHidden` — it is decoration, and the window name is in the window list anyway.
 
-`StatusPill` shows a dot plus text and switches with an animation (`.easeInOut(duration: 0.35)`) between green (connected, with a glow via `shadow`) and translucent white (not connected). The text has three tiers: the device summary from the running session, otherwise "Switch verbunden", otherwise "Keine Switch". For assistive technology, `accessibilityLabel("Verbindungsstatus: \(text)")` combines both.
+`StatusPill` shows a dot plus text and switches with an animation (`.easeInOut(duration: 0.35)`) between green (connected, with a glow via `shadow`) and translucent white (not connected). The text has three tiers: the device summary of the last session as long as a device is attached ("Switch · RCM" in RCM mode), otherwise "Switch verbunden", otherwise "Keine Switch". For assistive technology, `accessibilityLabel("Verbindungsstatus: \(text)")` stands in for both.
 
 **The remaining-time countdown (v1.2) is deliberately *not* an overlay.** A first attempt placed it
 exactly there, floating above the content — it visibly covered the mode switcher instead of the
@@ -124,6 +131,8 @@ private var sizeKey: String {
 This is the trigger for resizing the window: exactly the states that change the height of the content, across both modes — including now whether the countdown badge is showing. The string itself is meaningless — only its **change** counts. Deliberately not included are progress values, log lines and phase changes without layout consequences; otherwise the window would try to re-measure itself several times per second during a transfer.
 
 ## The content and its transitions
+
+`content` shows the mode switcher and below it either `installerContent` or `rcmContent`. The installer half:
 
 ```swift
 if model.items.isEmpty {
@@ -156,7 +165,7 @@ removed) to have any effect; putting one inside `CountdownBadgeView`'s own body,
 did, is silently inert — that view is never itself conditionally shown or hidden from its own
 perspective.
 
-The drop zone exists in both states — empty as a large area (230 pt tall), filled as a narrow strip (44 pt) below the list. After that come, conditionally, the waiting row (`ProgressView` plus a hint text, only for `.waitingForSwitch`), the progress panel, the log and the action bar.
+The drop zone exists in both states — empty as a large area (230 pt tall), filled as a narrow strip (44 pt) below the list. After that come, conditionally, the waiting row (`ProgressView`, a hint text and a second line saying that only Sphaira from 1.0.0 on works, only for `.waitingForSwitch`), the progress panel, the log and the action bar.
 
 Whether the progress panel appears is decided by:
 
@@ -171,11 +180,13 @@ private var showsProgress: Bool {
 
 `.finished` is included on purpose: the final state stays on screen after the end instead of being faded out. For `.failed` and after a cancellation the panel disappears — there `InstallerModel` sets `progress` to `nil`.
 
-Three animations are attached to the `content` block rather than to the individual parts: `items.isEmpty`, `showsProgress` and `phase`. This makes the switch between drop zone and list run as **one** movement.
+The animations are attached to the `content` block rather than to the individual parts, keyed to `mode`, `items.isEmpty`, `showsProgress`, the `phase` of both models and `displayedRemainingSeconds`. This makes the switch between drop zone and list run as **one** movement.
+
+The RCM half stacks `RCMPresetView`, `RCMPayloadPickerView`, a note that the injection never starts on its own, a small progress card (while `rcmModel.isBusy` or after success), the RCM log and its own action bar. What happens behind it is described in [[protocol/rcm-payload-injection]].
 
 ## Action bar
 
-Three buttons, each with its own rule:
+In the installer there are three buttons, each with its own rule:
 
 | Button | Kind | Enabled when |
 |---|---|---|
@@ -186,6 +197,8 @@ Three buttons, each with its own rule:
 "Abbrechen" is not disabled but faded in and out (`.transition(.opacity.combined(with: .scale(scale: 0.9)))`). To its left sits the footnote: for `.failed` the error message in red (limited to two lines), for `.finished` the number of transferred titles in green, otherwise nothing.
 
 All three carry an `accessibilityLabel` that is more meaningful than the visible caption ("Übertragung zur Switch starten" instead of "Installieren").
+
+The RCM action bar has a single orange button, "Payload injizieren", enabled by `rcmModel.canInject`: a payload is selected, a console in RCM mode is attached and nothing is running. Its footnote shows an error, the success message or "Keine Switch im RCM-Modus".
 
 ## WindowStyleConfigurator
 
@@ -207,8 +220,8 @@ window.isMovableByWindowBackground = true
 **2. Switch off frame persistence:**
 
 ```swift
-// At launch AppKit restores the last saved frame — switch persistence
-// off and fit to the content once.
+// On launch AppKit restores the last saved frame — turn that
+// persistence off and fit to the content once.
 window.setFrameAutosaveName("")
 window.isRestorable = false
 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -227,7 +240,7 @@ guard let previous = lastKey else {
 }
 guard previous != key else { return }
 lastKey = key
-// Let SwiftUI settle the new layout first, then resize.
+// Let SwiftUI commit the new layout first, then resize.
 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
     self?.fitWindowToContent()
 }
@@ -247,7 +260,7 @@ if fitting.width <= 100 || fitting.height <= 100 {
 guard fitting.width > 100, fitting.height > 100 else { return }
 var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: fitting))
 let old = window.frame
-frame.origin = NSPoint(x: old.origin.x, y: old.maxY - frame.height) // keep the top left corner
+frame.origin = NSPoint(x: old.origin.x, y: old.maxY - frame.height) // keep the top-left corner fixed
 window.setFrame(frame, display: true, animate: true)
 ```
 
@@ -271,7 +284,7 @@ _ = provider.loadObject(ofClass: URL.self) { url, _ in
 }
 ```
 
-`NSItemProvider` calls its completion block on an arbitrary queue, but `onURLs` writes into the `@Observable` model. Hopping to the MainActor is mandatory, not politeness. A side effect: every dropped URL arrives individually, so `InstallerModel.add(urls:)` is called once per file and has to guard against duplicates itself — which it does.
+`NSItemProvider` calls its completion block on an arbitrary queue, but `onURLs` writes into the `@Observable` model. Hopping to the MainActor is mandatory, not politeness. A side effect: every dropped URL arrives individually, so `InstallerModel.add(urls:)` is called once per file and has to guard against duplicates itself, which it does. Files dropped together therefore land in the queue in delivery order, not sorted as a group.
 
 The click path goes through `NSOpenPanel` with `canChooseDirectories = true` and `allowsMultipleSelection = true`; resolving the folders is then handled by `ItemScanner` — see [[architecture/queue-and-file-scanning]].
 
@@ -287,15 +300,15 @@ private var listHeight: CGFloat {
 }
 ```
 
-With `rowHeight` 40, `rowSpacing` 2 and `maxListHeight` 320, the window therefore grows along up to about eight entries and caps after that. This is exactly why `items.count` is part of the `sizeKey`.
+With `rowHeight` 40, `rowSpacing` 2 and `maxListHeight` 320, the window therefore grows along up to seven entries, from the eighth on the list scrolls. This is exactly why `items.count` is part of the `sizeKey`.
 
-Every row shows a state symbol (dotted circle / spinner / green check mark / red warning triangle), the name with `truncationMode(.middle)`, on errors the cause in red underneath, the size in monospace and the remove button. The entry currently being transferred is backed with `Colors.accent.opacity(0.22)`. The remove button is disabled during the transfer and dimmed to 0.25 opacity.
+Every row shows a state symbol (dotted circle / spinner / green check mark / yellow arrow for skipped / red warning triangle), the name with `truncationMode(.middle)`, underneath the cause in red for a failed and in yellow for a skipped file, the size in monospace and the remove button. The entry currently being transferred is backed with `Colors.accent.opacity(0.22)`. The remove button is disabled during the transfer and dimmed to 0.25 opacity. While an entry is queued, the row also shows the result of the dump check, as a second line and a shield icon ([[architecture/dump-integrity-check]]).
 
 ### ProgressPanelView
 
 Two bars (overall in the accent color, current file in green), a header with "x von y", below it speed, remaining time and transferred-of-total size — all in monospace so the numbers do not jitter as they count.
 
-`isFinished` intervenes in three places: both fractions are set to `1`, the speed to `ByteFormat.rate(.nan)` (i.e. "–") and the remaining time likewise. That leaves a clean final state after the end instead of a frozen intermediate value.
+`isFinished` sets the speed to `ByteFormat.rate(.nan)` (i.e. "–") and the remaining time likewise, and it changes the headline. The bars keep showing the real state and are not forced to 100 %. If every byte went over (`overallSent >= overallTotal`), the headline reads "Übertragung abgeschlossen" with a green check mark, otherwise "Übertragung unvollständig" with a yellow warning triangle.
 
 The bar has a lower bound:
 
@@ -333,6 +346,10 @@ Extracted out of `RootView` to keep it under the 400-line limit from `CONTRACT.m
 segmented switch (`RootViewMode.install`/`.rcm`) with a `matchedGeometryEffect` highlight that
 slides between them on `.snappy(duration: 0.28)`. Disabled and dimmed to 0.55 opacity while either
 model reports `isBusy`, so the mode cannot change mid-transfer.
+
+### RCMPresetView and RCMPayloadPickerView
+
+`RCMPresetView` puts two cards side by side, Hekate and Fusée. A click uses the stored file or opens the file picker if there is none yet, the pencil changes the file, the download menu lists official releases and the context menu removes the preset. `RCMPayloadPickerView` is the drop area for a single `.bin` file. It looks like the drop zone but only takes one file and no folders.
 
 ### CountdownBadgeView
 

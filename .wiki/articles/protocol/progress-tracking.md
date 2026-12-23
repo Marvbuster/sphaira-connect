@@ -1,7 +1,7 @@
 ---
 title: "Progress Calculation — Cumulative Counting Instead of a High-Water Mark"
 created: 2026-07-26
-updated: 2026-12-10
+updated: 2026-12-23
 category: protocol
 tags: [progress, progresstracker, xci, throughput, throttling, tests]
 status: current
@@ -19,6 +19,8 @@ code_refs:
   - Sphaira Connect/USB/InstallSession.swift
   - Sphaira Connect/Features/RCMInjectorModel.swift
   - Sphaira Connect/Features/Views/CountdownBadgeView.swift
+  - Sphaira Connect/Features/Views/ProgressPanelView.swift
+  - Sphaira Connect/Features/Views/RootView.swift
   - SphairaCoreTests/Tests/SphairaCoreTests/ProgressTrackerTests.swift
 ---
 
@@ -29,7 +31,8 @@ sounds reasonable and failed immediately in the field — for XCI files the bar 
 the very first block. The reason lies in the protocol: **the Switch reads at random, not
 sequentially**, and with XCI it likes to start with header and partition data near the end of the
 file. The fix is a dedicated type, `Core/ProgressTracker.swift`, which ignores the requested
-*position* entirely and instead **sums the bytes actually transferred**.
+*position* entirely and instead **sums the bytes actually transferred**. The contract describes it that
+way today, too.
 
 ## The bug
 
@@ -46,13 +49,14 @@ forever against a bar that is already pegged; remaining time and throughput woul
 meaningless. The test captures the case as regression protection:
 
 ```swift
-/// The bug that occurred in the field: with an XCI the Switch requests data
+/// The bug that showed up in the wild: for an XCI the Switch requests data
 /// near the end of the file early on. A high-water mark over the highest
-/// position would therefore sit at 100 % immediately.
-@Test("Anfragen nahe dem Dateiende treiben den Fortschritt nicht hoch")
+/// offset would therefore jump straight to 100 %.
+@Test("Requests near the end of the file do not inflate progress")
 func lateOffsetDoesNotInflateProgress() {
     var tracker = ProgressTracker(totalBytes: 17_500_000_000, startNanos: 0)
     tracker.record(chunkSize: 65_536)
+    …
     #expect(tracker.fraction < 0.0001)
 }
 ```
@@ -60,18 +64,19 @@ func lateOffsetDoesNotInflateProgress() {
 ## The correction: sum up and clamp
 
 ```swift
-/// Records a transferred block.
+/// Counts one transferred chunk.
 ///
-/// The position requested by the Switch is deliberately NOT taken into account:
-/// it reads header and partition data across the file, often early on near the
-/// end. A high-water mark over the highest position would sit at 100 % at once.
+/// The offset requested by the Switch is deliberately NOT taken into account:
+/// it reads header and partition data all over the file, often near the end
+/// early on. A high-water mark over the highest offset would therefore jump
+/// straight to 100 %.
 mutating func record(chunkSize: Int) {
     guard chunkSize > 0 else { return }
     sentBytes += Int64(chunkSize)
 }
 
 /// Transferred bytes, clamped to the file size — the Switch is allowed to
-/// request a range more than once.
+/// request the same range more than once.
 var clampedSent: Int64 { min(sentBytes, totalBytes) }
 
 var fraction: Double {
@@ -115,6 +120,7 @@ mutating func tick(now: UInt64, force: Bool = false) -> Bool {
 
     lastEmitNanos = now
     lastEmitBytes = sentBytes
+    tickCount += 1
     return true
 }
 ```
@@ -146,16 +152,16 @@ not freeze at an old, optimistic value when the connection hangs.
 ## Why the timestamp is passed in
 
 ```swift
-/// Deliberately without a time or USB dependency: the timestamp is passed in
-/// so that the behaviour can be verified deterministically.
+/// Deliberately free of any clock or USB dependency: the timestamp is passed in
+/// so the behaviour can be tested deterministically.
 init(totalBytes: Int64, startNanos: UInt64)
 mutating func tick(now: UInt64, force: Bool = false) -> Bool
 ```
 
 If the tracker called `DispatchTime.now()` itself, throttling and throughput calculation could only
 be tested with `sleep` — slow, and unreliable on loaded CI machines. As it is, the test simply
-writes `tick(now: 100 * ms)` and expects exact numbers ([[operations/testing-strategy]]). The only
-place where real time enters the picture is in `InstallSession`:
+writes `tick(now: 100 * ms)` and expects exact numbers ([[operations/testing-strategy]]). Real
+time only enters the picture at the call sites, in `InstallSession` and `RCMInjectorModel`:
 
 ```swift
 var tracker = ProgressTracker(
@@ -183,7 +189,8 @@ func emitProgress(force: Bool, sentOverride: Int64? = nil) {
         itemTotal: Int64(size),
         overallSent: completedBytes + sent,
         overallTotal: overallTotal,
-        bytesPerSecond: tracker.bytesPerSecond
+        bytesPerSecond: tracker.bytesPerSecond,
+        sampleCount: tracker.tickCount
     ))
 }
 ```
@@ -203,10 +210,12 @@ as the override once the file is known to have succeeded is what keeps `overallS
 just for the individual file's `.done`/`.skipped` state.
 
 `ProgressPanelView` ([[ui/window-and-views]]) takes it from there: two bars (overall and current
-file), both clamped to 1 and pinned to 1 when `isFinished`, plus the remaining time as
+file), both clamped to 1 and always showing the real state, plus the remaining time as
 `(overallTotal − overallSent) / bytesPerSecond`. If the throughput is 0 or the transfer is done,
 `.nan` is deliberately handed to `ByteFormat.duration` and turns into an en dash — see
-[[architecture/queue-and-file-scanning]].
+[[architecture/queue-and-file-scanning]]. The bars are deliberately not forced to 100 % once the
+session is over: a full bar next to numbers like "741.8 MB of 1.1 GB" was a lie. If bytes are missing
+at the end, the headline reads "Übertragung unvollständig" with a warning triangle instead.
 
 ## Reused for RCM injection
 

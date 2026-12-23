@@ -1,7 +1,7 @@
 ---
 title: "Dump Integrity Check — ContainerIntegrity, Withheld Items and the Index Map"
 created: 2026-12-10
-updated: 2026-12-10
+updated: 2026-12-23
 category: architecture
 tags: [integrity, nsp, xci, pfs0, hfs0, sha256, queue, core]
 status: current
@@ -10,6 +10,8 @@ related:
   - architecture/concurrency-and-cancellation
   - protocol/install-session-flow
   - operations/testing-strategy
+  - architecture/system-overview
+  - ui/window-and-views
 code_refs:
   - Sphaira Connect/Core/ContainerIntegrity.swift
   - Sphaira Connect/Core/InstallItem.swift
@@ -39,9 +41,11 @@ Two special cases come out of `parse`:
 - Anything else is `notVerifiable` ("neither PFS0 nor XCI"). `.xcz` is rejected by extension
   before the file is opened, because it is compressed and its hashes cannot be checked.
 
-Only the **secure** partition of an XCI matters for an install. Damage in `update`,
-`normal` or `logo` is reported as a warning, damage in `secure` (or a root entry) as corrupt.
-An entry that ends behind the end of the file follows the same split.
+Only the **secure** partition of an XCI matters for an install. Hash damage in `update`,
+`normal` or `logo` is reported as a warning, no matter whether it sits in an entry or in the
+partition header that the root hashes. In `secure` both count as corrupt. An entry that ends
+behind the end of the file follows the same split. A broken root directory, or a partition
+whose hashed header lies outside the file, is always corrupt.
 
 ## Quick pass and deep pass
 
@@ -57,7 +61,8 @@ enum Verdict: Equatable, Sendable {
 }
 ```
 
-The quick pass does structure, hashes and NCA heads. With `deep: true` it additionally
+The quick pass does structure, hashes and NCA heads (entries named `.nca` or `.ncz`, in an XCI
+only those in `secure`). If several warnings come up, the report carries the first one. With `deep: true` it additionally
 streams through every install-relevant NCA entry in 4 MiB chunks and looks for runs of
 zero bytes of at least 256 KiB (`zeroRunThreshold`). NCA content is encrypted, so such a
 run cannot be genuine data. Because a homebrew NCA could in theory carry plaintext
@@ -117,5 +122,8 @@ verdict, and a shield icon next to the size (`checkmark.shield`, `exclamationmar
 
 - **The file is over the contract's line limit.** `ContainerIntegrity.swift` has 421 lines,
   `CONTRACT.md` allows 400.
+- **Interrupted checks are not resumed.** `start()` and `clearAll()` stop the running batch. The
+  file being checked at that moment ends as `notVerifiable` ("Prüfung abgebrochen"), the ones
+  behind it stay `unchecked`, and nothing schedules them again while they remain in the queue.
 - **A warning does not block.** Zero runs and damage outside `secure` are shown, the file
   is still transferred.
